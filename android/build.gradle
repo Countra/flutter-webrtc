@@ -56,6 +56,11 @@ android {
         sourceCompatibility JavaVersion.VERSION_1_8
         targetCompatibility JavaVersion.VERSION_1_8
     }
+
+    // JVM 测试只验证方法通道分支，Handler、Log 等 Android 外壳不参与断言。
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
 }
 
 // Configure the Kotlin JVM target. The compilerOptions DSL requires KGP 1.9+ or
