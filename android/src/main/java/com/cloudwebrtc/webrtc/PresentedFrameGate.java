@@ -15,6 +15,7 @@ final class PresentedFrameGate {
     private String revision;
     private long minimum;
     private Long latest;
+    private boolean firstReported;
     private boolean closed;
 
     synchronized Receipt arm(String revision, long minimum) {
@@ -32,6 +33,13 @@ final class PresentedFrameGate {
         return ready();
     }
 
+    // 普通首帧通知和带版本的回执互不消费，严格挂载只认 EGL 提交成功的帧。
+    synchronized boolean takeFirstPresentation() {
+        if (closed || latest == null || firstReported) return false;
+        firstReported = true;
+        return true;
+    }
+
     private Receipt ready() {
         if (revision == null || latest == null || !atOrAfter(latest, minimum)) return null;
         Receipt value = new Receipt(revision, latest);
@@ -42,6 +50,7 @@ final class PresentedFrameGate {
     synchronized void reset() {
         revision = null;
         latest = null;
+        firstReported = false;
     }
 
     synchronized void close() {

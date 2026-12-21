@@ -66,15 +66,18 @@ class RTCVideoRenderer extends ValueNotifier<RTCVideoValue>
     if (_disposed || _textureId == null) throw StateError('呈现器尚未就绪');
     final receiver = event.receiver;
     final track = event.track;
+    final source = receiver?.track;
     if (receiver is! RTCRtpReceiverNative ||
         track is! MediaStreamTrackNative ||
+        source is! MediaStreamTrackNative ||
         receiver.peerConnectionId.isEmpty ||
         receiver.peerConnectionId != track.peerConnectionId ||
+        receiver.peerConnectionId != source.peerConnectionId ||
         receiver.receiverId.isEmpty ||
         track.kind != 'video' ||
         track.id.isEmpty ||
-        receiver.track.kind != 'video' ||
-        receiver.track.id != track.id) {
+        source.kind != 'video' ||
+        source.id != track.id) {
       throw PlatformException(code: 'desktop_invalid_track');
     }
     final binding = (++_bindingSerial).toString();
@@ -114,17 +117,20 @@ class RTCVideoRenderer extends ValueNotifier<RTCVideoValue>
     if (revision.isEmpty || rtpTimestamp < 0 || rtpTimestamp > 0xffffffff) {
       throw ArgumentError('呈现边界无效');
     }
+    final binding = _remoteBinding;
     _presentationRevision = revision;
     _presentationMinimum = rtpTimestamp;
     try {
       await WebRTC.invokeMethod('videoRendererArmPresentation', {
         'textureId': _textureId,
-        if (_remoteBinding != null) 'binding': _remoteBinding,
+        if (binding != null) 'binding': binding,
         'revision': revision,
         'rtpTimestamp': '$rtpTimestamp',
       });
     } catch (_) {
-      if (_presentationRevision == revision) _presentationRevision = null;
+      if (_remoteBinding == binding && _presentationRevision == revision) {
+        _presentationRevision = null;
+      }
       rethrow;
     }
   }

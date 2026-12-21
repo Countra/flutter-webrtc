@@ -70,6 +70,14 @@ public class FlutterRTCVideoRenderer implements EventChannel.StreamHandler {
      */
     private RendererEvents rendererEvents;
 
+    private void publishFirstFrame(String binding, EventChannel.EventSink sink) {
+        ConstraintsMap params = new ConstraintsMap();
+        params.putString("event", "didFirstFrameRendered");
+        if (binding != null) params.putString("binding", binding);
+        params.putInt("id", id);
+        sink.success(params.toMap());
+    }
+
     private void listenRendererEvents(final String binding) {
         rendererEvents = new RendererEvents() {
             private int _rotation = -1;
@@ -77,13 +85,9 @@ public class FlutterRTCVideoRenderer implements EventChannel.StreamHandler {
 
             @Override
             public void onFirstFrameRendered() {
-                ConstraintsMap params = new ConstraintsMap();
-                params.putString("event", "didFirstFrameRendered");
-                if (binding != null) params.putString("binding", binding);
-                params.putInt("id", id);
-                if (eventSink != null) {
-                    eventSink.success(params.toMap());
-                }
+                // 此时帧刚交给渲染器。普通流保留原事件，严格挂载等待实际呈现。
+                EventChannel.EventSink sink = eventSink;
+                if (binding == null && sink != null) publishFirstFrame(null, sink);
             }
 
             @Override
@@ -91,7 +95,8 @@ public class FlutterRTCVideoRenderer implements EventChannel.StreamHandler {
                     int videoWidth, int videoHeight,
                     int rotation) {
 
-                if (eventSink != null) {
+                EventChannel.EventSink sink = eventSink;
+                if (sink != null) {
                     if (_width != videoWidth || _height != videoHeight) {
                         ConstraintsMap params = new ConstraintsMap();
                         params.putString("event", "didTextureChangeVideoSize");
@@ -101,7 +106,7 @@ public class FlutterRTCVideoRenderer implements EventChannel.StreamHandler {
                         params.putDouble("height", (double) videoHeight);
                         _width = videoWidth;
                         _height = videoHeight;
-                        eventSink.success(params.toMap());
+                        sink.success(params.toMap());
                     }
 
                     if (_rotation != rotation) {
@@ -111,7 +116,7 @@ public class FlutterRTCVideoRenderer implements EventChannel.StreamHandler {
                         params2.putInt("id", id);
                         params2.putInt("rotation", rotation);
                         _rotation = rotation;
-                        eventSink.success(params2.toMap());
+                        sink.success(params2.toMap());
                     }
                 }
             }
@@ -307,7 +312,14 @@ public class FlutterRTCVideoRenderer implements EventChannel.StreamHandler {
             // 每个实际 Track 独立拥有门禁；旧渲染回调不能填充新 Track 的呈现记录。
             PresentedFrameGate current = new PresentedFrameGate();
             presentation = current;
-            presentationListener = timestamp -> publishPresentation(current, binding, current.presented(timestamp));
+            presentationListener = timestamp -> {
+                PresentedFrameGate.Receipt receipt = current.presented(timestamp);
+                EventChannel.EventSink sink = eventSink;
+                if (binding != null && sink != null && current == presentation && current.takeFirstPresentation()) {
+                    publishFirstFrame(binding, sink);
+                }
+                publishPresentation(current, binding, receipt);
+            };
             surfaceTextureRenderer.addPresentedFrameListener(presentationListener);
             videoTrack.addSink(surfaceTextureRenderer);
         }

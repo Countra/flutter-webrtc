@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -49,9 +51,11 @@ void main() {
     });
   }
 
-  RTCTrackEvent video({String peer = 'current', String id = '0'}) {
+  RTCTrackEvent video(
+      {String peer = 'current', String id = '0', String? sourcePeer}) {
     final track = MediaStreamTrackNative('0', '', 'video', true, 'current');
-    final source = MediaStreamTrackNative(id, '', 'video', true, peer);
+    final source =
+        MediaStreamTrackNative(id, '', 'video', true, sourcePeer ?? peer);
     return RTCTrackEvent(
       receiver:
           RTCRtpReceiverNative('receiver', source, RTCRtpParameters(), peer),
@@ -91,7 +95,11 @@ void main() {
   });
 
   test('不同连接或错误轨道不能通过同名回退挂载', () async {
-    for (final event in [video(peer: 'other'), video(id: 'another')]) {
+    for (final event in [
+      video(peer: 'other'),
+      video(sourcePeer: 'other'),
+      video(id: 'another')
+    ]) {
       await expectLater(
           renderer.bindRemoteVideo(event),
           throwsA(isA<PlatformException>()
@@ -99,6 +107,28 @@ void main() {
     }
     expect(
         calls.any((c) => c.method == 'videoRendererBindRemoteVideo'), isFalse);
+  });
+
+  test('旧挂载的预约迟到失败不能撤销新挂载的同名预约', () async {
+    final old = Completer<void>();
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'videoRendererBindRemoteVideo') return true;
+      if (call.method == 'videoRendererArmPresentation' &&
+          call.arguments['binding'] == '1') {
+        await old.future;
+        throw PlatformException(code: 'old');
+      }
+      return null;
+    });
+    await renderer.bindRemoteVideo(video());
+    final failed = expectLater(
+        renderer.armPresentation('a', 0), throwsA(isA<PlatformException>()));
+    await renderer.bindRemoteVideo(video());
+    await renderer.armPresentation('a', 0);
+    old.complete();
+    await failed;
+    frame('a', 1, binding: '2');
+    expect(presented, [('a', 1)]);
   });
 
   test('原生未确认挂载不能将呈现器标为就绪', () async {
