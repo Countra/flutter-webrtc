@@ -7,6 +7,8 @@ import 'package:webrtc_interface/webrtc_interface.dart';
 
 import '../helper.dart';
 import '../video_renderer_extension.dart' show AudioControl;
+import 'media_stream_track_impl.dart';
+import 'rtc_rtp_receiver_impl.dart';
 import 'utils.dart';
 
 class RTCVideoRenderer extends ValueNotifier<RTCVideoValue>
@@ -55,6 +57,55 @@ class RTCVideoRenderer extends ValueNotifier<RTCVideoValue>
   void Function(String revision, int rtpTimestamp)? onFramePresented;
   String? _presentationRevision;
   int _presentationMinimum = 0;
+  int _bindingSerial = 0;
+  String? _remoteBinding;
+  bool _remoteAttached = false;
+
+  /// 仅挂载当前接收器的远端视频。统一计划允许轨道没有所属媒体流。
+  Future<void> bindRemoteVideo(RTCTrackEvent event) async {
+    if (_disposed || _textureId == null) throw StateError('呈现器尚未就绪');
+    final receiver = event.receiver;
+    final track = event.track;
+    if (receiver is! RTCRtpReceiverNative ||
+        track is! MediaStreamTrackNative ||
+        receiver.peerConnectionId.isEmpty ||
+        receiver.peerConnectionId != track.peerConnectionId ||
+        receiver.receiverId.isEmpty ||
+        track.kind != 'video' ||
+        track.id.isEmpty ||
+        receiver.track.kind != 'video' ||
+        receiver.track.id != track.id) {
+      throw PlatformException(code: 'desktop_invalid_track');
+    }
+    final binding = (++_bindingSerial).toString();
+    _remoteBinding = binding;
+    _remoteAttached = false;
+    _srcObject = null;
+    _presentationRevision = null;
+    value = RTCVideoValue.empty;
+    try {
+      final attached =
+          await WebRTC.invokeMethod('videoRendererBindRemoteVideo', {
+        'textureId': _textureId,
+        'peerConnectionId': receiver.peerConnectionId,
+        'receiverId': receiver.receiverId,
+        'trackId': track.id,
+        'binding': binding,
+      });
+      if (attached != true || _disposed || _remoteBinding != binding) {
+        throw PlatformException(code: 'desktop_renderer_failed');
+      }
+      _remoteAttached = true;
+      value = value.copyWith(renderVideo: true);
+    } catch (_) {
+      if (_remoteBinding == binding) {
+        _remoteBinding = null;
+        _presentationRevision = null;
+        value = RTCVideoValue.empty;
+      }
+      rethrow;
+    }
+  }
 
   Future<void> armPresentation(String revision, int rtpTimestamp) async {
     if (_disposed || _textureId == null) {
@@ -68,6 +119,7 @@ class RTCVideoRenderer extends ValueNotifier<RTCVideoValue>
     try {
       await WebRTC.invokeMethod('videoRendererArmPresentation', {
         'textureId': _textureId,
+        if (_remoteBinding != null) 'binding': _remoteBinding,
         'revision': revision,
         'rtpTimestamp': '$rtpTimestamp',
       });
@@ -83,6 +135,7 @@ class RTCVideoRenderer extends ValueNotifier<RTCVideoValue>
       throw 'Can\'t set srcObject: The RTCVideoRenderer is disposed';
     }
     if (textureId == null) throw 'Call initialize before setting the stream';
+    _remoteBinding = null;
     _presentationRevision = null;
     _srcObject = stream;
     WebRTC.invokeMethod('videoRendererSetSrcObject', <String, dynamic>{
@@ -103,6 +156,7 @@ class RTCVideoRenderer extends ValueNotifier<RTCVideoValue>
       throw 'Can\'t set srcObject: The RTCVideoRenderer is disposed';
     }
     if (_textureId == null) throw 'Call initialize before setting the stream';
+    _remoteBinding = null;
     _presentationRevision = null;
     _srcObject = stream;
     var oldTextureId = _textureId;
@@ -124,6 +178,7 @@ class RTCVideoRenderer extends ValueNotifier<RTCVideoValue>
   @override
   Future<void> dispose() async {
     if (_disposed) return;
+    _remoteBinding = null;
     _presentationRevision = null;
     await _eventSubscription?.cancel();
     _eventSubscription = null;
@@ -145,6 +200,7 @@ class RTCVideoRenderer extends ValueNotifier<RTCVideoValue>
   void eventListener(dynamic event) {
     if (_disposed) return;
     final Map<dynamic, dynamic> map = event;
+    if (map['binding'] != _remoteBinding) return;
     switch (map['event']) {
       case 'didTextureChangeRotation':
         value =
@@ -185,7 +241,9 @@ class RTCVideoRenderer extends ValueNotifier<RTCVideoValue>
   }
 
   @override
-  bool get renderVideo => _textureId != null && _srcObject != null;
+  bool get renderVideo =>
+      _textureId != null &&
+      (_srcObject != null || _remoteBinding != null && _remoteAttached);
 
   @override
   bool get muted => _srcObject?.getAudioTracks()[0].muted ?? true;

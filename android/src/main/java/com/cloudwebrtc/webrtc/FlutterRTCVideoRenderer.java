@@ -1,14 +1,13 @@
 package com.cloudwebrtc.webrtc;
 
 import android.util.Log;
-import android.graphics.SurfaceTexture;
-import android.view.Surface;
 
 import com.cloudwebrtc.webrtc.utils.AnyThreadSink;
 import com.cloudwebrtc.webrtc.utils.ConstraintsMap;
 import com.cloudwebrtc.webrtc.utils.EglUtils;
 
 import java.util.List;
+import java.util.Objects;
 
 import org.webrtc.EglBase;
 import org.webrtc.EglRenderer;
@@ -30,16 +29,22 @@ public class FlutterRTCVideoRenderer implements EventChannel.StreamHandler {
     private volatile PresentedFrameGate presentation = new PresentedFrameGate();
     private EglRenderer.PresentedFrameListener presentationListener;
 
-    public void armPresentation(String revision, long timestamp) {
+    private String binding;
+
+    public void armPresentation(String revision, long timestamp, String expectedBinding) {
+        if (!Objects.equals(binding, expectedBinding)) {
+            throw new IllegalArgumentException("视频挂载已改变");
+        }
         PresentedFrameGate current = presentation;
-        publishPresentation(current, current.arm(revision, timestamp));
+        publishPresentation(current, binding, current.arm(revision, timestamp));
     }
 
-    private void publishPresentation(PresentedFrameGate source, PresentedFrameGate.Receipt receipt) {
+    private void publishPresentation(PresentedFrameGate source, String binding, PresentedFrameGate.Receipt receipt) {
         EventChannel.EventSink sink = eventSink;
         if (source != presentation || receipt == null || sink == null) return;
         ConstraintsMap params = new ConstraintsMap();
         params.putString("event", "didFramePresented");
+        if (binding != null) params.putString("binding", binding);
         params.putString("revision", receipt.revision);
         params.putString("rtpTimestamp", Long.toString(receipt.timestamp));
         params.putInt("id", id);
@@ -65,7 +70,7 @@ public class FlutterRTCVideoRenderer implements EventChannel.StreamHandler {
      */
     private RendererEvents rendererEvents;
 
-    private void listenRendererEvents() {
+    private void listenRendererEvents(final String binding) {
         rendererEvents = new RendererEvents() {
             private int _rotation = -1;
             private int _width = 0, _height = 0;
@@ -74,6 +79,7 @@ public class FlutterRTCVideoRenderer implements EventChannel.StreamHandler {
             public void onFirstFrameRendered() {
                 ConstraintsMap params = new ConstraintsMap();
                 params.putString("event", "didFirstFrameRendered");
+                if (binding != null) params.putString("binding", binding);
                 params.putInt("id", id);
                 if (eventSink != null) {
                     eventSink.success(params.toMap());
@@ -89,6 +95,7 @@ public class FlutterRTCVideoRenderer implements EventChannel.StreamHandler {
                     if (_width != videoWidth || _height != videoHeight) {
                         ConstraintsMap params = new ConstraintsMap();
                         params.putString("event", "didTextureChangeVideoSize");
+                        if (binding != null) params.putString("binding", binding);
                         params.putInt("id", id);
                         params.putDouble("width", (double) videoWidth);
                         params.putDouble("height", (double) videoHeight);
@@ -100,6 +107,7 @@ public class FlutterRTCVideoRenderer implements EventChannel.StreamHandler {
                     if (_rotation != rotation) {
                         ConstraintsMap params2 = new ConstraintsMap();
                         params2.putString("event", "didTextureChangeRotation");
+                        if (binding != null) params2.putString("binding", binding);
                         params2.putInt("id", id);
                         params2.putInt("rotation", rotation);
                         _rotation = rotation;
@@ -123,7 +131,7 @@ public class FlutterRTCVideoRenderer implements EventChannel.StreamHandler {
 
     public FlutterRTCVideoRenderer(TextureRegistry.SurfaceProducer producer) {
         this.surfaceTextureRenderer = new SurfaceTextureRenderer("");
-        listenRendererEvents();
+        listenRendererEvents(null);
         surfaceTextureRenderer.init(EglUtils.getRootEglBaseContext(), rendererEvents);
         surfaceTextureRenderer.surfaceCreated(producer);
 
@@ -241,7 +249,8 @@ public class FlutterRTCVideoRenderer implements EventChannel.StreamHandler {
     public void setVideoTrack(VideoTrack videoTrack) {
         VideoTrack oldValue = this.videoTrack;
 
-        if (oldValue != videoTrack) {
+        if (oldValue != videoTrack || binding != null) {
+            binding = null;
             presentation.close();
             if (presentationListener != null) {
                 surfaceTextureRenderer.removePresentedFrameListener(presentationListener);
@@ -257,7 +266,7 @@ public class FlutterRTCVideoRenderer implements EventChannel.StreamHandler {
             if (videoTrack != null) {
                 try {
                     Log.w(TAG, "FlutterRTCVideoRenderer.setVideoTrack, set video track to " + videoTrack.id());
-                    tryAddRendererToVideoTrack();
+                    tryAddRendererToVideoTrack(null);
                 } catch (Exception e) {
                     Log.e(TAG, "tryAddRendererToVideoTrack " + e);
                 }
@@ -267,30 +276,38 @@ public class FlutterRTCVideoRenderer implements EventChannel.StreamHandler {
         }
     }
 
-    /**
-     * Starts rendering {@link #videoTrack} if rendering is not in progress and
-     * all preconditions for the start of rendering are met.
-     */
-    private void tryAddRendererToVideoTrack() throws Exception {
+    // 同一轨道也允许主动重挂。先隔离上次呈现记录，只有完成 addSink 才返回成功。
+    public void bindRemoteVideo(VideoTrack track, String owner, String binding) {
+        this.mediaStreamId = null;
+        this.ownerTag = owner;
+        this.binding = binding;
+        this.videoTrack = track;
+        try {
+            this.videoTrackId = track.id();
+            tryAddRendererToVideoTrack(binding);
+        } catch (RuntimeException e) {
+            setVideoTrack(null);
+            throw e;
+        }
+    }
+
+    private void tryAddRendererToVideoTrack(final String binding) {
         if (videoTrack != null) {
             EglBase.Context sharedContext = EglUtils.getRootEglBaseContext();
 
             if (sharedContext == null) {
-                // If SurfaceViewRenderer#init() is invoked, it will throw a
-                // RuntimeException which will very likely kill the application.
-                Log.e(TAG, "Failed to render a VideoTrack!");
-                return;
+                throw new IllegalStateException("缺少视频渲染上下文");
             }
 
             surfaceTextureRenderer.release();
-            listenRendererEvents();
+            listenRendererEvents(binding);
             surfaceTextureRenderer.init(sharedContext, rendererEvents);
             surfaceTextureRenderer.surfaceCreated(producer);
 
             // 每个实际 Track 独立拥有门禁；旧渲染回调不能填充新 Track 的呈现记录。
             PresentedFrameGate current = new PresentedFrameGate();
             presentation = current;
-            presentationListener = timestamp -> publishPresentation(current, current.presented(timestamp));
+            presentationListener = timestamp -> publishPresentation(current, binding, current.presented(timestamp));
             surfaceTextureRenderer.addPresentedFrameListener(presentationListener);
             videoTrack.addSink(surfaceTextureRenderer);
         }
@@ -304,7 +321,7 @@ public class FlutterRTCVideoRenderer implements EventChannel.StreamHandler {
     }
 
     public boolean checkVideoTrack(String id, String ownerTag) {
-        if (null == id || null == videoTrackId || ownerTag == null || !ownerTag.equals(this.ownerTag)) {
+        if (binding != null || null == id || null == videoTrackId || ownerTag == null || !ownerTag.equals(this.ownerTag)) {
             return false;
         }
         return id.equals(videoTrackId);

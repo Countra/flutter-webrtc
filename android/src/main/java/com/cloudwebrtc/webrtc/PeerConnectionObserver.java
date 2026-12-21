@@ -1289,6 +1289,11 @@ class PeerConnectionObserver implements PeerConnection.Observer, EventChannel.St
     return track;
   }
 
+  // 使用 onAddTrack 登记的长生命周期对象，避免再次枚举接收器导致已挂载的轨道被释放。
+  MediaStreamTrack getReceiverTrack(String receiverId) {
+    return remoteTracksByReceiver.get(receiverId);
+  }
+
   MediaStreamTrack getRemoteTrack(String trackId) {
     return remoteTracks.get(trackId);
   }

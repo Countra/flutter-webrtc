@@ -2,7 +2,10 @@ import 'package:flutter/services.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:flutter_webrtc/src/native/media_stream_track_impl.dart';
+import 'package:flutter_webrtc/src/native/rtc_rtp_receiver_impl.dart';
 import 'package:flutter_webrtc/src/native/rtc_video_renderer_impl.dart';
+import 'package:webrtc_interface/webrtc_interface.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -20,6 +23,7 @@ void main() {
     messenger.setMockMethodCallHandler(channel, (call) async {
       calls.add(call);
       if (call.method == 'createVideoRenderer') return {'textureId': 11};
+      if (call.method == 'videoRendererBindRemoteVideo') return true;
       return null;
     });
     messenger.setMockMethodCallHandler(events, (_) async => null);
@@ -36,13 +40,73 @@ void main() {
     messenger.setMockMethodCallHandler(events, null);
   });
 
-  void frame(String revision, int timestamp) {
+  void frame(String revision, int timestamp, {String? binding}) {
     renderer.eventListener({
       'event': 'didFramePresented',
+      if (binding != null) 'binding': binding,
       'revision': revision,
       'rtpTimestamp': '$timestamp',
     });
   }
+
+  RTCTrackEvent video({String peer = 'current', String id = '0'}) {
+    final track = MediaStreamTrackNative('0', '', 'video', true, 'current');
+    final source = MediaStreamTrackNative(id, '', 'video', true, peer);
+    return RTCTrackEvent(
+      receiver:
+          RTCRtpReceiverNative('receiver', source, RTCRtpParameters(), peer),
+      track: track,
+      streams: [],
+    );
+  }
+
+  test('无流视频使用接收器精确挂载，同轨重挂隔离旧回调', () async {
+    await renderer.bindRemoteVideo(video());
+    expect(calls.last.arguments, {
+      'peerConnectionId': 'current',
+      'receiverId': 'receiver',
+      'trackId': '0',
+      'binding': '1',
+      'textureId': 11,
+    });
+    expect(renderer.renderVideo, isTrue);
+    await renderer.armPresentation('a', 0);
+    await renderer.bindRemoteVideo(video());
+    await renderer.armPresentation('a', 0);
+    expect(calls.last.arguments['binding'], '2');
+    frame('a', 0, binding: '1');
+    frame('a', 0);
+    renderer.eventListener({
+      'event': 'didTextureChangeVideoSize',
+      'width': 100,
+      'height': 100,
+      'binding': '1'
+    });
+    expect(renderer.videoWidth, 0);
+    expect(presented, isEmpty);
+    frame('a', 0, binding: '2');
+    expect(presented, [('a', 0)]);
+    await renderer.setSrcObject();
+    expect(renderer.renderVideo, isFalse);
+  });
+
+  test('不同连接或错误轨道不能通过同名回退挂载', () async {
+    for (final event in [video(peer: 'other'), video(id: 'another')]) {
+      await expectLater(
+          renderer.bindRemoteVideo(event),
+          throwsA(isA<PlatformException>()
+              .having((e) => e.code, 'code', 'desktop_invalid_track')));
+    }
+    expect(
+        calls.any((c) => c.method == 'videoRendererBindRemoteVideo'), isFalse);
+  });
+
+  test('原生未确认挂载不能将呈现器标为就绪', () async {
+    messenger.setMockMethodCallHandler(channel, (_) async => null);
+    await expectLater(
+        renderer.bindRemoteVideo(video()), throwsA(isA<PlatformException>()));
+    expect(renderer.renderVideo, isFalse);
+  });
 
   test('只接受当前边界的真实 RTP 回执，首次渲染事件不代替确认', () async {
     await renderer.armPresentation('first', 100);

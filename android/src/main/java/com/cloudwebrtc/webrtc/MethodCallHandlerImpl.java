@@ -795,10 +795,50 @@ public class MethodCallHandlerImpl implements MethodCallHandler, StateProvider {
         }
         try {
           String timestamp = call.argument("rtpTimestamp");
-          renderer.armPresentation(call.argument("revision"), Long.parseLong(timestamp));
+          renderer.armPresentation(call.argument("revision"), Long.parseLong(timestamp), call.argument("binding"));
           result.success(null);
         } catch (IllegalArgumentException e) {
           resultError("videoRendererArmPresentation", "呈现边界无效", result);
+        }
+        break;
+      }
+      case "videoRendererBindRemoteVideo": {
+        Integer textureId = call.argument("textureId");
+        String owner = call.argument("peerConnectionId");
+        String receiverId = call.argument("receiverId");
+        String trackId = call.argument("trackId");
+        String binding = call.argument("binding");
+        FlutterRTCVideoRenderer renderer = textureId == null ? null : renders.get(textureId);
+        PeerConnectionObserver observer = mPeerConnectionObservers.get(owner);
+        if (renderer == null || binding == null || binding.isEmpty()) {
+          result.error("desktop_renderer_failed", "无法挂载视频", null);
+          break;
+        }
+        // 重新挂载失败时也不能继续渲染旧接收器的画面。
+        renderer.setVideoTrack(null);
+        if (observer == null || receiverId == null || receiverId.isEmpty() ||
+            trackId == null || trackId.isEmpty()) {
+          result.error("desktop_invalid_track", "视频接收器无效", null);
+          break;
+        }
+        MediaStreamTrack track = observer.getReceiverTrack(receiverId);
+        try {
+          if (track == null) {
+            result.error("desktop_track_pending", "视频轨道尚未登记", null);
+          } else if (!(track instanceof VideoTrack) || track.isDisposed() ||
+                     !trackId.equals(track.id()) || track.state() != MediaStreamTrack.State.LIVE) {
+            result.error("desktop_invalid_track", "视频轨道已失效", null);
+          } else {
+            renderer.bindRemoteVideo((VideoTrack) track, owner, binding);
+            if (observer.getReceiverTrack(receiverId) != track || track.isDisposed()) {
+              renderer.setVideoTrack(null);
+              result.error("desktop_invalid_track", "视频轨道已变更", null);
+            } else {
+              result.success(true);
+            }
+          }
+        } catch (RuntimeException e) {
+          result.error("desktop_renderer_failed", "无法挂载视频", null);
         }
         break;
       }
